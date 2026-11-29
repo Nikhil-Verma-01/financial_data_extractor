@@ -1,0 +1,53 @@
+{
+  "dataset": "synthetic",
+  "closes": [
+    {
+      "firm": "firm-a",
+      "period": "2026-10",
+      "completed_on": "2026-11-03",
+      "accounts_used": 4,
+      "account_allowance": 5,
+      "quoted_paise": 149900,
+      "paid_paise": 149900,
+      "paid_on": "2026-11-04",
+      "support_minutes": 12,
+      "support_cost_paise": 12000
+    },
+    {
+      "firm": "firm-a",
+      "period": "2026-09",
+      "completed_on": "2026-10-03",
+      "accounts_used": 3,
+      "account_allowance": 5,
+      "quoted_paise": null,
+      "paid_paise": 0,
+      "paid_on": null,
+      "support_minutes": 20,
+      "support_cost_paise": 20000
+    },
+    {
+      "firm": "firm-b",
+      "period": "2026-09",
+      "completed_on": "2026-10-04",
+      "accounts_used": 4,
+      "account_allowance": 5,
+      "quoted_paise": null,
+      "paid_paise": 0,
+      "paid_on": null,
+      "support_minutes": 30,
+      "support_cost_paise": 30000
+    },
+    {
+      "firm": "firm-b",
+      "period": "2026-10",
+      "completed_on": "2026-11-04",
+      "accounts_used": 6,
+      "account_allowance": 5,
+      "quoted_paise": 149900,
+      "paid_paise": 100000,
+      "paid_on": "2026-11-05",
+      "support_minutes": 25,
+      "support_cost_paise": null
+    }
+  ]
+}

@@ -58,8 +58,44 @@ Indicative effort for one engineer is 15–23 focused build days after specimen 
 
 Start with a proposed pilot minimum of ten held-out statement/ledger pairs across at least two firms using the selected layout. Record distinct layouts, jobs and rows actually seen. Track expected versus extracted rows, exact critical-field agreement, incorrect automatic pairs divided by all automatic pairs, automatic coverage of accountant-labelled one-to-one pairs, and review minutes per job. A zero denominator means insufficient evidence. Compare equivalent account-period jobs and record rework and interventions. Run deliberately malformed synthetic cases separately from field accuracy figures. Small pilot samples establish a release decision for the observed layout only.
 
+### Run the offline M4 benchmark
+
+Generate the synthetic cases after syncing the project dependencies. The generated manifest contains an independently specified labelled close and an altered-balance control.
+
+```sh
+uv run --locked --offline python -m examples.benchmark_demo
+uv run --locked --offline python -m financial_extractor.benchmark \
+  demo-output/m4/manifest.json --observations demo-output/m4/observations.json \
+  > demo-output/m4/report.json
+```
+
+For the shadow pilot, use a separate manifest with `dataset` set to `pilot`. Assign pseudonymous case and firm IDs. Record the account and period, ledger confirmation, debit convention, and any worksheet or column mapping. The input paths may be relative to the manifest. Include each file's SHA-256 digest and freeze the labels before running the engine. The runner rejects changed inputs and duplicate statements in labelled pilot cases. Keep the manifest and bank records local.
+
+For each supported case, label in-period statement and ledger rows by their original source IDs. Record the ISO date, normalized reference as text, and signed integer paise. Include the printed running balance in paise for statement rows. Label confirmed one-to-one pairs using the two source IDs. Omit expected open items from the pair labels. For a diagnostic case, supply the expected blocking issue code in place of row and pair labels. Run deliberate corruption cases in a synthetic manifest.
+
+Record observations separately by case ID. Use whole seconds for baseline and assisted preparer-plus-reviewer active time, review time, rework and support. Include setup, corrections and export in the active-time totals and record the number of interventions. The report compares median baseline and assisted active time for verified labelled cases with a positive baseline. Figures in the synthetic observations file are examples.
+
+The report counts exact row and field agreement for verified labelled runs and treats eligible pairs in blocked runs as missed coverage. Pair audits and row discrepancies use page and row locations. Report rates are null for zero denominators. The report keeps diagnostic results separate from labelled accuracy figures. Exit status 0 means the benchmark ran without a technical regression, 2 indicates a technical check failed, and 1 indicates invalid or changed inputs. Record the tested build with the report and use a new manifest with fresh held-out jobs after fixes.
+
 For regression tests, assert that shuffled ledger order preserves pair identities after mapping back to source records, duplicate amounts never cause double consumption, and negative balances and reversals reconcile in integer paise. Reopen generated workbooks and verify totals, row IDs, source locators, literal text cells and status labels. Test the packaged app offline on a clean pilot device, including cancellation and safe output retry. Stop the pilot release for any silent omission, wrong automatic match, or sensitive content in outbound traffic. Reproduce on a permissioned or synthetic fixture, fix the underlying rule, and rerun the suite.
 
 Use the project's [production release checklist](../launch_check.md) at the public release decision. During the private pilot, use local error codes, direct feedback and timed observations. Record applicability of public-site, indexing and mobile checks separately before a public launch. Keep the shipped format list, example workbook, limitations and price consistent with demonstrated behavior.
+
+### Summarize paid repeat closes for M5
+
+Run the M4 synthetic benchmark above, then produce an M5 report from the [example close log](../examples/repeat_closes.json).
+
+```sh
+mkdir -p demo-output/m5
+uv run --locked --offline python -m financial_extractor.repeat_close \
+  examples/repeat_closes.json --diagnostic-report demo-output/m4/report.json \
+  > demo-output/m5/report.json
+```
+
+For the actual pilot, make a local copy of the close log with `dataset` set to `pilot` and use pseudonymous firm IDs. Record one completed close per firm and accounting month, with the completion date, accounts used, agreed account allowance, quoted fee, net payment, payment date, support minutes and support cost. Enter amounts in integer INR paise. Use `null` for an unknown quote, allowance or support cost and use zero paid paise with a null payment date for an unpaid close.
+
+The report checks the first two observed accounting periods per firm. The second close must have a later completion date and a positive payment equal to its quoted fee. The report shows accounts above the agreed allowance and counts how many closes have a recorded support cost.
+
+Pass the actual M4 pilot report with `--pilot-report` and the synthetic diagnostic report with `--diagnostic-report`. Use reports from the same tested build, adapter and match rule. The report marks evidence ready for human review when the M4 accuracy, diagnostic, timing and sample checks pass and at least one pilot firm has a paid second close at its quoted fee with support costs recorded for both closes. Synthetic close logs demonstrate the report format and leave pilot evidence pending. Review the measured support burden and release checklist before deciding whether to expand.
 
 **First engineering ticket.** Once M0 identifies the layout, implement a single offline fixture-to-workbook path with one page break, one unambiguous pair and two plausible candidates for a second debit. Acceptance requires correct signed totals, both candidate rows left open, working source references and a visibly incomplete result when a balance is altered. This tests the product promise before building the rest of the interface.
