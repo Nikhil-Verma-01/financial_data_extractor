@@ -1,6 +1,26 @@
 from dataclasses import dataclass
 from datetime import date
-from re import fullmatch
+from re import fullmatch, search
+
+
+@dataclass(frozen=True, slots=True)
+class InputLimits:
+    max_input_bytes: int = 10 * 1024 * 1024
+    max_pdf_pages: int = 100
+    max_ledger_rows: int = 50_000
+    max_xlsx_unpacked_bytes: int = 100 * 1024 * 1024
+
+    def __post_init__(self):
+        if (
+            min(
+                self.max_input_bytes,
+                self.max_pdf_pages,
+                self.max_ledger_rows,
+                self.max_xlsx_unpacked_bytes,
+            )
+            < 1
+        ):
+            raise ValueError("Input limits must be positive.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,15 +47,20 @@ class Source:
     page: int | None = None
     bounds: tuple[float, float, float, float] | None = None
     last_row: int | None = None
+    sheet: str | None = None
 
     @property
     def row_id(self) -> str:
+        if self.sheet is not None:
+            return f"L:XLSX:{self.sheet}:{self.row}"
         if self.page is None:
             return f"L:CSV:{self.row}"
         return f"B:{self.page}:{self.row}"
 
     @property
     def locator(self) -> str:
+        if self.sheet is not None:
+            return f"Sheet {self.sheet}, row {self.row}"
         if self.page is None:
             return f"CSV line {self.row}"
         if self.last_row is not None:
@@ -98,3 +123,12 @@ def format_inr(paise: int) -> str:
     rupees, remainder = divmod(abs(paise), 100)
     sign = "-" if paise < 0 else ""
     return f"{sign}{rupees}.{remainder:02d}"
+
+
+def validate_workbook_text(value: str) -> None:
+    if len(value) > 32767 or search(
+        r"[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]", value
+    ):
+        raise ValueError(
+            "Remove unsupported characters or use fewer than 32,768 characters."
+        )

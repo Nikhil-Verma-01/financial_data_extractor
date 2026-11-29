@@ -9,13 +9,20 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from .ledger import LEDGER_FORMAT
+from .ledger import HEADERS
 from .model import Transaction, format_inr
 from .reconcile import RULE_VERSION, Job
 from .statement import STATEMENT_FORMAT
 
 
 def save_workbook(job: Job, destination: Path, *, overwrite: bool = False) -> None:
+    if destination.suffix.lower() != ".xlsx":
+        raise ValueError("Choose an output path ending in .xlsx.")
+    for source in job.input_paths:
+        if destination.resolve() == source.resolve() or (
+            destination.exists() and source.exists() and destination.samefile(source)
+        ):
+            raise ValueError("Choose a separate path for the output workbook.")
     workbook = _build_workbook(job)
     with NamedTemporaryFile(
         dir=destination.parent, suffix=".xlsx", delete=False
@@ -51,6 +58,10 @@ def _build_workbook(job: Job) -> Workbook:
     )
     ledger_open = tuple(item.row for item in open_items if item.row.source.page is None)
     if reconciliation:
+        if any(pair.bank.paise != pair.ledger.paise for pair in reconciliation.pairs):
+            raise ValueError(
+                "Workbook validation failed. A match contains different signed amounts."
+            )
         _check_partition(bank, bank_matched, bank_open)
         _check_partition(ledger, ledger_matched, ledger_open)
     matched_ids = {row.source.row_id for row in bank_matched + ledger_matched}
@@ -81,7 +92,15 @@ def _build_workbook(job: Job) -> Workbook:
             "Increases cash" if job.ledger.debit_increases else "Decreases cash",
         ),
         ("Statement layout", STATEMENT_FORMAT),
-        ("Ledger format", LEDGER_FORMAT),
+        ("Ledger format", job.ledger.format),
+        ("Ledger worksheet", job.ledger.sheet),
+        (
+            "Ledger mapping",
+            *(
+                f"{field} → {column}"
+                for field, column in zip(HEADERS, job.ledger.columns)
+            ),
+        ),
         ("Match rule", RULE_VERSION),
         ("Ledger rows excluded by period", len(job.ledger.excluded)),
         (),
@@ -212,6 +231,7 @@ def _build_workbook(job: Job) -> Workbook:
             "Origin",
             "Reason",
             "Rule",
+            "Reviewer note",
         ),
         (
             (
@@ -222,16 +242,27 @@ def _build_workbook(job: Job) -> Workbook:
                 pair.bank.day.isoformat(),
                 pair.bank.reference,
                 format_inr(pair.bank.paise),
-                "Automatic",
-                "Unique reference on each side, exact date and signed amount",
-                RULE_VERSION,
+                pair.origin,
+                pair.reason,
+                RULE_VERSION if pair.origin == "Automatic" else None,
+                pair.note,
             )
             for pair in (reconciliation.pairs if reconciliation else ())
         ),
         blocked,
     )
     exceptions = [
-        (issue.code, None, issue.source, None, None, None, issue.message, issue.remedy)
+        (
+            issue.code,
+            None,
+            issue.source,
+            None,
+            None,
+            None,
+            issue.message,
+            issue.remedy,
+            None,
+        )
         for issue in job.issues
     ]
     exceptions.extend(
@@ -244,6 +275,7 @@ def _build_workbook(job: Job) -> Workbook:
             item.candidate_group,
             item.review_flag,
             None,
+            item.note,
         )
         for item in open_items
     )
@@ -256,6 +288,7 @@ def _build_workbook(job: Job) -> Workbook:
             format_inr(row.paise),
             None,
             "Excluded from in-scope totals",
+            None,
             None,
         )
         for row in job.ledger.excluded
@@ -272,10 +305,65 @@ def _build_workbook(job: Job) -> Workbook:
             "Candidate group (same amount)",
             "Finding",
             "Remedy",
+            "Reviewer note",
         ),
         exceptions,
         blocked,
     )
+    if reconciliation and reconciliation.review_actions:
+        sources = {row.source.row_id: row.source.locator for row in bank + ledger}
+        history = [
+            (
+                "Original automatic match",
+                pair.bank.source.row_id,
+                pair.bank.source.locator,
+                pair.ledger.source.row_id,
+                pair.ledger.source.locator,
+                pair.reason,
+                None,
+            )
+            for pair in reconciliation.automatic_pairs
+        ]
+        history.extend(
+            (
+                "Original candidate",
+                item.row.source.row_id,
+                item.row.source.locator,
+                None,
+                None,
+                f"{item.status}, {item.candidate_group}",
+                None,
+            )
+            for item in reconciliation.initial_open_items
+            if item.candidate_group is not None
+        )
+        history.extend(
+            (
+                action.action.capitalize(),
+                action.row_id,
+                sources[action.row_id],
+                action.other_row_id,
+                sources.get(action.other_row_id),
+                None,
+                action.note,
+            )
+            for action in reconciliation.review_actions
+        )
+        _table(
+            workbook,
+            "Review history",
+            (
+                "Action",
+                "Row ID",
+                "Source",
+                "Counterpart row ID",
+                "Counterpart source",
+                "Evidence",
+                "Reviewer note",
+            ),
+            history,
+            False,
+        )
     return workbook
 
 

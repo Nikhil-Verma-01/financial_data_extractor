@@ -9,6 +9,7 @@ from pdfplumber.utils import cluster_objects
 from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
 
 from .model import (
+    InputLimits,
     Issue,
     Scope,
     Source,
@@ -16,14 +17,13 @@ from .model import (
     parse_date,
     parse_paise,
     signed_movement,
+    validate_workbook_text,
 )
 
 STATEMENT_FORMAT = "pilot-demo-pdf-v1"
 TITLE = "PILOT DEMO STATEMENT V1"
 HEADERS = ("Date", "Narration", "Reference", "Debit", "Credit", "Balance")
 COLUMN_EDGES = (0, 119, 259, 339, 409, 479, 612)
-MAX_PDF_BYTES = 10 * 1024 * 1024
-MAX_PDF_PAGES = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,22 +61,27 @@ class Statement:
         return tuple(row for page in self.pages for row in page.rows)
 
 
-def read_statement(path: Path, scope: Scope) -> Statement:
+def read_statement(
+    path: Path, scope: Scope, *, limits: InputLimits = InputLimits()
+) -> Statement:
     pages = []
     if path.suffix.lower() != ".pdf":
         return _unreadable("PDF_FORMAT", "The statement file type is unsupported.")
     try:
         if not path.is_file():
             raise OSError("Expected a regular file")
-        if path.stat().st_size > MAX_PDF_BYTES:
-            return _unreadable("PDF_SIZE", "The statement exceeds 10 MiB.")
+        if path.stat().st_size > limits.max_input_bytes:
+            return _unreadable(
+                "PDF_SIZE", f"The statement exceeds {limits.max_input_bytes:,} bytes."
+            )
         with pdfplumber.open(path) as pdf:
             if getattr(pdf.doc, "encryption", None) is not None:
                 return _unreadable("PDF_ENCRYPTED", "The statement is encrypted.")
             total = len(pdf.pages)
-            if not 1 <= total <= MAX_PDF_PAGES:
+            if not 1 <= total <= limits.max_pdf_pages:
                 return _unreadable(
-                    "PDF_SIZE", "A statement must contain between 1 and 100 pages."
+                    "PDF_SIZE",
+                    f"A statement must contain between 1 and {limits.max_pdf_pages:,} pages.",
                 )
             for page in pdf.pages:
                 pages.append(_read_page(page, total, scope))
@@ -211,6 +216,8 @@ def _read_page(page: Page, total: int, scope: Scope) -> StatementPage:
                 transaction_day = parse_date(day)
                 if not scope.includes(transaction_day):
                     raise ValueError("Obtain the statement for the selected period.")
+                validate_workbook_text(narration)
+                validate_workbook_text(reference)
                 rows.append(
                     Transaction(
                         source,
@@ -265,8 +272,7 @@ def _append_narration(
     assert previous.bounds is not None and source.bounds is not None
     left, top, right, bottom = previous.bounds
     narration = f"{row.narration} {continuation}".strip()
-    if len(narration) > 32767:
-        raise ValueError("The wrapped narration exceeds the Excel cell limit.")
+    validate_workbook_text(narration)
     return replace(
         row,
         source=replace(

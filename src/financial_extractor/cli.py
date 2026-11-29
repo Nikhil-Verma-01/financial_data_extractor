@@ -1,11 +1,18 @@
 import argparse
 import sys
 from datetime import date
+from multiprocessing import freeze_support
 from pathlib import Path
 
 from .model import Scope, parse_date
-from .reconcile import run_job
 from .workbook import save_workbook
+from .worker import (
+    DEFAULT_TIMEOUT_SECONDS,
+    RunCancelled,
+    RunTimedOut,
+    WorkerFailed,
+    run_isolated_job,
+)
 
 
 def _argument_date(value: str) -> date:
@@ -17,10 +24,12 @@ def _argument_date(value: str) -> date:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Reconcile a supported digital statement and CSV ledger offline."
+        description="Reconcile a supported digital statement and ledger offline."
     )
     parser.add_argument("statement", type=Path, help="Digital statement PDF")
-    parser.add_argument("ledger", type=Path, help="UTF-8 ledger CSV")
+    parser.add_argument(
+        "ledger", type=Path, help="UTF-8 CSV or values-only XLSX ledger"
+    )
     parser.add_argument("output", type=Path, help="Destination XLSX workbook")
     parser.add_argument(
         "--account", required=True, help="Account label printed in the statement"
@@ -37,7 +46,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--confirm-ledger-scope",
         action="store_true",
-        help="Confirm the CSV belongs to this INR account and period",
+        help="Confirm the ledger belongs to this INR account and period",
+    )
+    parser.add_argument("--ledger-sheet", help="Worksheet name for XLSX ledgers")
+    parser.add_argument(
+        "--ledger-columns",
+        nargs=5,
+        metavar=("DATE", "NARRATION", "REFERENCE", "DEBIT", "CREDIT"),
+        help="Map those five fields to exact ledger column headers",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help="Maximum processing time",
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="Allow replacing an existing workbook"
@@ -47,25 +69,33 @@ def main(argv: list[str] | None = None) -> int:
         scope = Scope(args.account, args.start, args.end)
         if args.output.suffix.lower() != ".xlsx":
             raise ValueError("Choose an output path ending in .xlsx.")
-        for source in (args.statement, args.ledger):
-            if args.output.resolve() == source.resolve() or (
-                args.output.exists()
-                and source.exists()
-                and args.output.samefile(source)
-            ):
-                raise ValueError("Choose a separate path for the output workbook.")
     except ValueError as error:
         parser.error(str(error))
-    except OSError:
-        parser.error("Check access to the input paths and output directory.")
 
-    job = run_job(
-        args.statement,
-        args.ledger,
-        scope,
-        debit_increases=args.ledger_debit == "increases-cash",
-        ledger_scope_confirmed=args.confirm_ledger_scope,
-    )
+    try:
+        job = run_isolated_job(
+            args.statement,
+            args.ledger,
+            scope,
+            debit_increases=args.ledger_debit == "increases-cash",
+            ledger_scope_confirmed=args.confirm_ledger_scope,
+            ledger_sheet=args.ledger_sheet,
+            ledger_columns=tuple(args.ledger_columns)
+            if args.ledger_columns is not None
+            else None,
+            timeout_seconds=args.timeout_seconds,
+        )
+    except (RunCancelled, KeyboardInterrupt):
+        print("Processing cancelled.", file=sys.stderr)
+        return 130
+    except RunTimedOut as error:
+        print(str(error), file=sys.stderr)
+        return 3
+    except WorkerFailed as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except ValueError as error:
+        parser.error(str(error))
     try:
         save_workbook(job, args.output, overwrite=args.overwrite)
     except FileExistsError:
@@ -99,4 +129,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    freeze_support()
     raise SystemExit(main())
