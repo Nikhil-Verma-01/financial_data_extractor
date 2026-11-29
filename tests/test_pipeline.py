@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from openpyxl import load_workbook
 
-from examples.demo import CSV_ROWS, write_ledger, write_statement
+from examples.demo import CSV_ROWS, write_ledger, write_pdf, write_statement
 from financial_extractor.model import Scope, parse_paise, signed_movement
 from financial_extractor.reconcile import run_job
 from financial_extractor.workbook import save_workbook
@@ -102,6 +102,15 @@ class PipelineTests(unittest.TestCase):
             summary["Ledger open"][:5], (2, "50000.00", "0.00", "-50000.00", -5000000)
         )
         self.assertEqual(summary["Ledger rows excluded by period"][0], 1)
+        self.assertEqual(
+            summary["Printed statement debits (INR)"][:2],
+            ("25590.00", "PDF page 2, line 8"),
+        )
+        self.assertEqual(
+            summary["Printed statement credits (INR)"][:2],
+            ("30000.10", "PDF page 2, line 8"),
+        )
+        self.assertEqual(summary[1][:3], (9, 2, 0))
 
         header, match = workbook["Matches"].values
         self.assertEqual(
@@ -127,6 +136,10 @@ class PipelineTests(unittest.TestCase):
             ],
         )
         self.assertTrue(all(len(row[2].split(", ")) == 4 for row in statement))
+        self.assertEqual(statement[1][1], "PDF page 1, lines 8–9")
+        self.assertEqual(statement[1][4], "Supplier payment Invoice 103")
+        _, top, _, bottom = map(float, statement[1][2].split(", "))
+        self.assertGreater(bottom - top, 20)
         exceptions = {row[1]: row for row in workbook["Exceptions"].values if row[1]}
         for row_id in ("B:1:8", "L:CSV:3", "L:CSV:4"):
             self.assertEqual(exceptions[row_id][0], "Ambiguous")
@@ -155,6 +168,109 @@ class PipelineTests(unittest.TestCase):
                 job = self.job()
                 self.assertIsNone(job.reconciliation)
                 self.assertIn(code, {issue.code for issue in job.issues})
+
+    def test_printed_totals_detect_offsetting_omissions(self):
+        opening = ("Opening", "", "", "", "", "100.00")
+        withdrawal = ("2026-10-02", "Withdrawal", "", "10.00", "", "90.00")
+        reversal = ("2026-10-03", "Reversal", "", "", "10.00", "100.00")
+        totals = ("Totals", "", "", "10.00", "10.00", "")
+        closing = ("Closing", "", "", "", "", "100.00")
+        write_pdf(self.statement, ((opening, withdrawal, reversal, totals, closing),))
+        self.assertIsNotNone(self.job().reconciliation)
+
+        write_pdf(self.statement, ((opening, totals, closing),))
+        result = self.cli()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("INCOMPLETE [PDF_PRINTED_TOTALS]", result.stderr)
+        workbook = self.open_workbook()
+        self.assertEqual(workbook["Matches"].max_row, 2)
+        self.assertEqual(workbook["Exceptions"]["C3"].value, "PDF page 1, line 7")
+
+    def test_repeated_debits_and_reversal_preserve_negative_balances(self):
+        opening = ("Opening", "", "", "", "", "-1.00")
+        first = ("2026-10-02", "Payment", "00041", "5.00", "", "-6.00")
+        second = (*first[:-1], "-11.00")
+        reversal = ("2026-10-03", "Reversal", "00042", "", "10.00", "-1.00")
+        closing = ("Closing", "", "", "", "", "-1.00")
+        write_pdf(self.statement, ((opening, first, second, reversal, closing),))
+        write_ledger(
+            self.ledger,
+            (CSV_ROWS[0], ("2026-10-02", "Payment", "00041", "", "5.00")),
+        )
+        job = self.job()
+        self.assertIsNotNone(job.reconciliation)
+        self.assertEqual(
+            [(row.paise, row.balance) for row in job.statement.rows],
+            [(-500, -600), (-500, -1100), (1000, -100)],
+        )
+        self.assertEqual(job.reconciliation.pairs, ())
+        self.assertEqual(
+            [
+                item.row.source.row_id
+                for item in job.reconciliation.open_items
+                if item.review_flag == "Same-side duplicate candidate"
+            ],
+            ["B:1:7", "B:1:8"],
+        )
+
+    def test_continuations_cannot_hide_monetary_lines_or_cross_pages(self):
+        opening = ("Opening", "", "", "", "", "10.00")
+        deposit = ("2026-10-01", "Deposit", "", "", "10.00", "20.00")
+        carry = ("Carry", "", "", "", "", "20.00")
+        closing = ("Closing", "", "", "", "", "20.00")
+        for pages, source in (
+            (
+                ((opening, deposit, ("", "> Note", "", "1.00", "", ""), closing),),
+                "PDF page 1, line 8",
+            ),
+            (
+                (
+                    (opening, deposit),
+                    (carry, ("", "> Orphan", "", "", "", ""), closing),
+                ),
+                "PDF page 2, line 7",
+            ),
+        ):
+            with self.subTest(source=source):
+                write_pdf(self.statement, pages)
+                job = self.job()
+                self.assertIsNone(job.reconciliation)
+                self.assertEqual(
+                    [(issue.code, issue.source) for issue in job.issues],
+                    [("PDF_LINE", source)],
+                )
+                self.assertEqual(
+                    sum(page.unprocessed_lines for page in job.statement.pages), 1
+                )
+                self.assertEqual(job.statement.rows[0].narration, "Deposit")
+
+    def test_page_headers_blank_pages_and_carry_are_checked(self):
+        opening = ("Opening", "", "", "", "", "20.00")
+        closing = ("Closing", "", "", "", "", "20.00")
+        wrong_carry = ("Carry", "", "", "", "", "20.01")
+        for pages, options, code in (
+            (
+                ((opening, closing),),
+                {
+                    "headers": (
+                        "Date",
+                        "Narration",
+                        "Reference",
+                        "Credit",
+                        "Debit",
+                        "Balance",
+                    )
+                },
+                "PDF_LAYOUT",
+            ),
+            (((opening,), None), {}, "PDF_TEXT"),
+            (((opening,), (wrong_carry, closing)), {}, "PDF_CARRY"),
+        ):
+            with self.subTest(code=code):
+                write_pdf(self.statement, pages, **options)
+                job = self.job()
+                self.assertIsNone(job.reconciliation)
+                self.assertEqual([issue.code for issue in job.issues], [code])
 
     def test_ledger_confirmation_and_debit_convention(self):
         job = self.job(confirmed=False)

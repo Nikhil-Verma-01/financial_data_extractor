@@ -119,6 +119,24 @@ def _build_workbook(job: Job) -> Workbook:
                 ),
             )
         )
+    printed = job.statement.pages[-1].printed_totals if job.statement.pages else None
+    if printed is not None:
+        summary_rows.extend(
+            (
+                (
+                    "Printed statement debits (INR)",
+                    format_inr(printed.debit),
+                    printed.source.locator,
+                ),
+                (
+                    "Printed statement credits (INR)",
+                    format_inr(printed.credit),
+                    printed.source.locator,
+                ),
+            )
+        )
+    else:
+        summary_rows.append(("Printed debit and credit totals", "Unavailable"))
     summary_rows.extend(
         (
             (),
@@ -126,6 +144,7 @@ def _build_workbook(job: Job) -> Workbook:
                 "Page",
                 "Text lines",
                 "Transactions",
+                "Unprocessed text lines",
                 "Start balance (INR)",
                 "Start source",
                 "Closing balance (INR)",
@@ -139,6 +158,7 @@ def _build_workbook(job: Job) -> Workbook:
                 page.number,
                 page.text_lines,
                 len(page.rows),
+                page.unprocessed_lines,
                 format_inr(page.start.paise) if page.start else None,
                 page.start.source.locator if page.start else None,
                 format_inr(page.closing.paise) if page.closing else None,

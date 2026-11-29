@@ -26,6 +26,7 @@ class Source:
     row: int
     page: int | None = None
     bounds: tuple[float, float, float, float] | None = None
+    last_row: int | None = None
 
     @property
     def row_id(self) -> str:
@@ -37,6 +38,8 @@ class Source:
     def locator(self) -> str:
         if self.page is None:
             return f"CSV line {self.row}"
+        if self.last_row is not None:
+            return f"PDF page {self.page}, lines {self.row}–{self.last_row}"
         return f"PDF page {self.page}, line {self.row}"
 
 

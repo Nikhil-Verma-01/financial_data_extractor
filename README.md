@@ -15,13 +15,14 @@ uv run --locked --offline financial-extractor \
   --ledger-debit increases-cash --confirm-ledger-scope
 ```
 
-Open `demo-output/reconciliation.xlsx`. The deposit matches automatically. The ₹25,000 withdrawal and both same-amount ledger candidates share an exception group and remain open. The ₹590 fee is bank-only. The workbook also shows the ledger entry excluded by period.
+Open `demo-output/reconciliation.xlsx`. The deposit matches automatically. The ₹25,000 withdrawal and both same-amount ledger candidates share an exception group and remain open. The withdrawal's source covers both lines of its wrapped narration. The ₹590 fee is bank-only. The control summary shows printed debit and credit totals and page coverage.
 
 To reproduce an integrity failure, run the same command with `demo-output/statement-bad-balance.pdf` and a new output path. The CLI exits with status 2 and saves an `INCOMPLETE` workbook with the failed balance check and its PDF location. A successful run exits with status 0, even with open differences. A save failure exits with status 1. Use `--overwrite` to approve replacing an existing workbook.
 
 ## Input contracts
 
-- The PDF adapter accepts the generated `PILOT DEMO STATEMENT V1` layout. Each page declares account, currency, dates and pagination. The statement includes opening, carry-forward, running and closing balances.
+- The PDF adapter accepts the generated `PILOT DEMO STATEMENT V1` layout. Each page declares account, currency, dates and pagination. The statement includes opening, carry-forward, running and closing balances. A line beginning with `> ` can continue the previous transaction's narration on the same page when its other fields are empty.
+- A `Totals` row directly before closing is optional. When present, the tool checks printed debits and credits separately against the extracted rows. The control summary records when this check is unavailable.
 - The UTF-8 ledger uses `Date,Narration,Reference,Debit,Credit` in that order. Use `YYYY-MM-DD` dates and fill one positive amount per row. Choose the debit convention from the ledger's perspective and confirm that the ledger corresponds to the selected INR account and period.
 - The workbook contains the source data. Keep it in a location approved for the firm's financial records.
 

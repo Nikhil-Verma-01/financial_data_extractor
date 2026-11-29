@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pdfplumber
@@ -33,6 +33,13 @@ class Control:
 
 
 @dataclass(frozen=True, slots=True)
+class PrintedTotals:
+    debit: int
+    credit: int
+    source: Source
+
+
+@dataclass(frozen=True, slots=True)
 class StatementPage:
     number: int
     text_lines: int
@@ -40,6 +47,8 @@ class StatementPage:
     start: Control | None = None
     closing: Control | None = None
     issues: tuple[Issue, ...] = ()
+    unprocessed_lines: int = 0
+    printed_totals: PrintedTotals | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +133,10 @@ def _read_page(page: Page, total: int, scope: Scope) -> StatementPage:
 
     def page_issue(code: str, message: str, remedy: str) -> StatementPage:
         return StatementPage(
-            number, len(lines), issues=(Issue(code, message, remedy, page_source),)
+            number,
+            len(lines),
+            issues=(Issue(code, message, remedy, page_source),),
+            unprocessed_lines=len(lines),
         )
 
     if not lines:
@@ -158,7 +170,7 @@ def _read_page(page: Page, total: int, scope: Scope) -> StatementPage:
 
     rows = []
     issues = []
-    start = closing = None
+    start = closing = printed_totals = None
     for ordinal, line in enumerate(lines[5:], start=6):
         source = Source(
             ordinal,
@@ -183,6 +195,18 @@ def _read_page(page: Page, total: int, scope: Scope) -> StatementPage:
                 )
             elif number == total and ordinal == len(lines):
                 closing = _read_control(fields, "Closing", source)
+            elif number == total and ordinal == len(lines) - 1 and day == "Totals":
+                printed_totals = _read_printed_totals(fields, source)
+            elif not day and narration.startswith("> "):
+                if any((reference, debit, credit, balance)):
+                    raise ValueError(
+                        "Keep amounts and references on the transaction line."
+                    )
+                if not rows:
+                    raise ValueError(
+                        "A narration continuation needs a transaction on the same page."
+                    )
+                rows[-1] = _append_narration(rows[-1], narration[2:], source)
             else:
                 transaction_day = parse_date(day)
                 if not scope.includes(transaction_day):
@@ -208,6 +232,7 @@ def _read_page(page: Page, total: int, scope: Scope) -> StatementPage:
                     source.locator,
                 )
             )
+    unprocessed_lines = len(issues)
     if number == total and closing is None:
         issues.append(
             Issue(
@@ -217,7 +242,45 @@ def _read_page(page: Page, total: int, scope: Scope) -> StatementPage:
                 page_source,
             )
         )
-    return StatementPage(number, len(lines), tuple(rows), start, closing, tuple(issues))
+    return StatementPage(
+        number,
+        len(lines),
+        tuple(rows),
+        start,
+        closing,
+        tuple(issues),
+        unprocessed_lines,
+        printed_totals,
+    )
+
+
+def _append_narration(
+    row: Transaction, continuation: str, source: Source
+) -> Transaction:
+    previous = row.source
+    if (previous.last_row or previous.row) != source.row - 1:
+        raise ValueError(
+            "A narration continuation must immediately follow its transaction."
+        )
+    assert previous.bounds is not None and source.bounds is not None
+    left, top, right, bottom = previous.bounds
+    narration = f"{row.narration} {continuation}".strip()
+    if len(narration) > 32767:
+        raise ValueError("The wrapped narration exceeds the Excel cell limit.")
+    return replace(
+        row,
+        source=replace(
+            previous,
+            last_row=source.row,
+            bounds=(
+                min(left, source.bounds[0]),
+                top,
+                max(right, source.bounds[2]),
+                max(bottom, source.bounds[3]),
+            ),
+        ),
+        narration=narration,
+    )
 
 
 def _columns(line: list[dict]) -> tuple[str, ...] | None:
@@ -238,12 +301,22 @@ def _read_control(fields: tuple[str, ...], label: str, source: Source) -> Contro
     return Control(parse_paise(fields[-1]), source)
 
 
+def _read_printed_totals(fields: tuple[str, ...], source: Source) -> PrintedTotals:
+    _, narration, reference, debit, credit, balance = fields
+    if narration or reference or balance:
+        raise ValueError("The totals line must contain only debit and credit totals.")
+    debit_paise, credit_paise = parse_paise(debit), parse_paise(credit)
+    if min(debit_paise, credit_paise) < 0:
+        raise ValueError("Printed debit and credit totals must be nonnegative.")
+    return PrintedTotals(debit_paise, credit_paise, source)
+
+
 def _check_balances(pages: list[StatementPage]) -> tuple[Issue, ...]:
     opening = pages[0].start
     closing = pages[-1].closing
     assert opening is not None and closing is not None
     balance = opening.paise
-    total_movement = 0
+    debit = credit = 0
     last_day = None
     issues = []
     remedy = (
@@ -281,15 +354,26 @@ def _check_balances(pages: list[StatementPage]) -> tuple[Issue, ...]:
                     )
                 )
             balance = row.balance
-            total_movement += row.paise
+            debit += max(-row.paise, 0)
+            credit += max(row.paise, 0)
             last_day = row.day
-    if opening.paise + total_movement != closing.paise or balance != closing.paise:
+    if opening.paise + credit - debit != closing.paise or balance != closing.paise:
         issues.append(
             Issue(
                 "PDF_TOTAL",
                 "Whole-period movements do not reconcile to closing.",
                 remedy,
                 closing.source.locator,
+            )
+        )
+    printed = pages[-1].printed_totals
+    if printed is not None and (debit, credit) != (printed.debit, printed.credit):
+        issues.append(
+            Issue(
+                "PDF_PRINTED_TOTALS",
+                "Extracted debit and credit totals disagree with the printed totals.",
+                remedy,
+                printed.source.locator,
             )
         )
     return tuple(issues)
